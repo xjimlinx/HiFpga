@@ -34,9 +34,20 @@ enum WaveMode {
     Static,
 }
 
+fn selection_matches(node: Rect, area: Rect, crossing: bool) -> bool {
+    if crossing {
+        area.intersects(node)
+    } else {
+        area.contains(node.min) && area.contains(node.max)
+    }
+}
+
 pub struct FpgaApp {
     circuit: Circuit,
     tool: GateKind,
+    selection_tool: bool,
+    selection_drag_start: Option<Pos2>,
+    selection_drag_additive: bool,
     tab: Tab,
     wiring: Option<NodeId>,
     selected: HashSet<NodeId>,
@@ -115,6 +126,9 @@ impl FpgaApp {
         Self {
             circuit: c,
             tool: GateKind::And,
+            selection_tool: true,
+            selection_drag_start: None,
+            selection_drag_additive: false,
             tab: Tab::Editor,
             wiring: None,
             selected: HashSet::new(),
@@ -192,6 +206,25 @@ impl FpgaApp {
                 .save(&path)
                 .map(|_| format!("工程已保存：{}", path.display()))
                 .unwrap_or_else(|e| e)
+        }
+    }
+    fn load_alu_example(&mut self) {
+        match Circuit::alu_example() {
+            Ok(circuit) => {
+                self.save_undo();
+                self.circuit = circuit;
+                self.selected.clear();
+                self.selected_wire = None;
+                self.wiring = None;
+                self.selection_tool = true;
+                self.selection_drag_start = None;
+                self.waves.clear();
+                self.static_waves.clear();
+                self.tab = Tab::Editor;
+                self.status =
+                    "已加载 4 位最简 ALU：OP=0 选择 AND，OP=1 选择 XOR；可 Ctrl+Z 恢复".into();
+            }
+            Err(error) => self.status = format!("ALU 样例加载失败：{error}"),
         }
     }
     fn export_selected_module(&mut self) {
@@ -2115,6 +2148,11 @@ impl FpgaApp {
                 self.selected = self.circuit.nodes.iter().map(|n| n.id).collect();
                 self.status = "已全选".into()
             }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V)) {
+                self.selection_tool = true;
+                self.wiring = None;
+                self.status = "选择/框选模式".into()
+            }
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
                 || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace))
             {
@@ -2122,6 +2160,8 @@ impl FpgaApp {
             }
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.selection_tool = true;
+            self.selection_drag_start = None;
             self.selected.clear();
             self.selected_wire = None;
             self.wiring = None;
@@ -2495,6 +2535,13 @@ impl FpgaApp {
                 if ui.button("▣ 选中内容创建模块…").clicked() {
                     self.export_selected_module()
                 }
+                if ui
+                    .button("ALU 样例")
+                    .on_hover_text("加载由 AND、XOR 和 MUX 搭建的 4 位最简 ALU")
+                    .clicked()
+                {
+                    self.load_alu_example()
+                }
                 if ui.button("⚡ 重新布局").clicked() {
                     self.save_undo();
                     self.status = self
@@ -2527,7 +2574,57 @@ impl FpgaApp {
         });
     }
     fn editor(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("palette").resizable(false).default_width(180.).show(ctx,|ui|{ui.heading("元件库");ui.label("选择后点击画布放置");ui.separator();egui::ScrollArea::vertical().show(ui,|ui|{for category in["输入 / 输出","组合逻辑","时序逻辑","存储器"]{ui.collapsing(category,|ui|{for k in GateKind::ALL.into_iter().filter(|k|k.category()==category){if ui.selectable_label(self.tool==k,k.name()).clicked(){self.tool=k}}});}ui.separator();ui.small("RAM：ADDR、DIN、WE、CLK\n时序端口：最后一个输入为 CLK\nMUX：D0、D1、S\n蓝端口 → 橙端口：连线\nCtrl+单击：多选\nDelete：删除");});});
+        egui::SidePanel::left("palette")
+            .resizable(false)
+            .default_width(180.)
+            .show(ctx, |ui| {
+                ui.heading("工具与元件库");
+                if ui
+                    .selectable_label(self.selection_tool, "▢ 选择 / 框选（V）")
+                    .on_hover_text("空白处拖拽框选；不会放置元件")
+                    .clicked()
+                {
+                    self.selection_tool = true;
+                    self.wiring = None;
+                    self.status = "选择/框选模式：拖拽空白画布框选元件".into();
+                }
+                ui.separator();
+                ui.label(if self.selection_tool {
+                    "当前：选择模式"
+                } else {
+                    "当前：放置模式"
+                });
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for category in ["输入 / 输出", "组合逻辑", "时序逻辑", "存储器"] {
+                        ui.collapsing(category, |ui| {
+                            for kind in GateKind::ALL
+                                .into_iter()
+                                .filter(|kind| kind.category() == category)
+                            {
+                                if ui
+                                    .selectable_label(
+                                        !self.selection_tool && self.tool == kind,
+                                        kind.name(),
+                                    )
+                                    .clicked()
+                                {
+                                    self.tool = kind;
+                                    self.selection_tool = false;
+                                    self.selection_drag_start = None;
+                                    self.status = format!(
+                                        "放置模式：点击空白画布放置 {}；按 V 返回选择",
+                                        kind.name()
+                                    );
+                                }
+                            }
+                        });
+                    }
+                    ui.separator();
+                    ui.small(
+                        "V：选择/框选模式\nCtrl+框选：追加选择\n从左向右：完全包含\n从右向左：相交即选\n蓝端口 → 橙端口：连线\nCtrl+单击：多选\nDelete：删除",
+                    );
+                });
+            });
         egui::SidePanel::right("fpga")
             .resizable(false)
             .default_width(235.)
@@ -2568,7 +2665,7 @@ impl FpgaApp {
         }
     }
     fn canvas(&mut self, ui: &mut egui::Ui) {
-        let (response, p) = ui.allocate_painter(ui.available_size(), Sense::click());
+        let (response, p) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         if response.hovered() {
             let scroll = ui.input(|i| {
                 if i.modifiers.ctrl {
@@ -2600,6 +2697,68 @@ impl FpgaApp {
             y += 25. * z
         }
         let origin = rect.min.to_vec2();
+        if self.selection_tool && response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        if self.selection_tool && self.wiring.is_none() && response.drag_started() {
+            self.selection_drag_start = response.interact_pointer_pos();
+            self.selection_drag_additive = ui.input(|input| {
+                input.modifiers.command || input.modifiers.ctrl || input.modifiers.shift
+            });
+            if !self.selection_drag_additive {
+                self.selected.clear();
+                self.selected_wire = None;
+            }
+        }
+        if self.selection_tool
+            && let Some(start) = self.selection_drag_start
+            && let Some(current) = response
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|input| input.pointer.latest_pos()))
+        {
+            let area = Rect::from_two_pos(start, current).intersect(rect);
+            let crossing = current.x < start.x;
+            let color = if crossing {
+                Color32::from_rgb(255, 185, 70)
+            } else {
+                Color32::from_rgb(80, 170, 255)
+            };
+            p.rect_filled(
+                area,
+                0.,
+                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 30),
+            );
+            p.rect_stroke(area, 0., Stroke::new(1.5_f32, color), StrokeKind::Inside);
+            p.text(
+                area.left_top() + Vec2::new(4., 4.),
+                Align2::LEFT_TOP,
+                if crossing {
+                    "相交选择"
+                } else {
+                    "包含选择"
+                },
+                FontId::proportional(11.),
+                color,
+            );
+            if response.drag_stopped() {
+                let hits: Vec<_> = self
+                    .circuit
+                    .nodes
+                    .iter()
+                    .filter_map(|node| {
+                        let node_rect = Rect::from_min_size(
+                            Pos2::new(origin.x + node.pos.x * z, origin.y + node.pos.y * z),
+                            Self::node_size(node.kind) * z,
+                        );
+                        selection_matches(node_rect, area, crossing).then_some(node.id)
+                    })
+                    .collect();
+                self.selected.extend(hits);
+                self.selected_wire = None;
+                self.status = format!("框选完成：已选择 {} 个元件", self.selected.len());
+                self.selection_drag_start = None;
+            }
+        }
         let mut wire_clicked = None;
         let mut wire_remove = None;
         for (index, w) in self.circuit.wires.iter().enumerate() {
@@ -2673,6 +2832,7 @@ impl FpgaApp {
             self.selected_wire = None;
             self.status = "已删除线缆，可按 Ctrl+Z 撤销".into()
         }
+        let displayed_buses = self.circuit.evaluate_buses().unwrap_or_default();
         let (mut clicked, mut remove, mut toggle, mut target) = (None, None, None, None);
         let mut drag_start = false;
         for n in &mut self.circuit.nodes {
@@ -2732,7 +2892,15 @@ impl FpgaApp {
             p.text(
                 label_pos,
                 Align2::CENTER_CENTER,
-                format!("{}\n#{} [{}]", title, n.id, n.logic.symbol()),
+                format!(
+                    "{}\n#{} [{}]",
+                    title,
+                    n.id,
+                    displayed_buses
+                        .get(&n.id)
+                        .map(LogicBus::display_value)
+                        .unwrap_or_else(|| n.logic.symbol().into())
+                ),
                 FontId::proportional((12. * z).clamp(8., 23.)),
                 Color32::WHITE,
             );
@@ -2858,14 +3026,25 @@ impl FpgaApp {
                 .iter()
                 .any(|n| Rect::from_min_size(n.pos, Self::node_size(n.kind)).contains(local))
             {
-                self.save_undo();
-                let id = self
-                    .circuit
-                    .add(self.tool, local - Self::node_size(self.tool) / 2.);
-                self.selected.clear();
-                self.selected_wire = None;
-                self.selected.insert(id);
-                self.status = format!("已放置 {} #{id}", self.tool.name())
+                if self.selection_tool {
+                    let additive = ui.input(|input| {
+                        input.modifiers.command || input.modifiers.ctrl || input.modifiers.shift
+                    });
+                    if !additive {
+                        self.selected.clear();
+                        self.selected_wire = None;
+                    }
+                    self.status = "已点击空白画布".into();
+                } else {
+                    self.save_undo();
+                    let id = self
+                        .circuit
+                        .add(self.tool, local - Self::node_size(self.tool) / 2.);
+                    self.selected.clear();
+                    self.selected_wire = None;
+                    self.selected.insert(id);
+                    self.status = format!("已放置 {} #{id}", self.tool.name())
+                }
             }
         }
         self.circuit.evaluate();
@@ -3708,4 +3887,28 @@ fn install_chinese_font(ctx: &egui::Context) -> bool {
     }
     ctx.set_fonts(f);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::selection_matches;
+    use egui::{Pos2, Rect};
+
+    #[test]
+    fn left_to_right_selection_requires_full_containment() {
+        let node = Rect::from_min_max(Pos2::new(10., 10.), Pos2::new(30., 30.));
+        let enclosing = Rect::from_min_max(Pos2::ZERO, Pos2::new(40., 40.));
+        let partial = Rect::from_min_max(Pos2::ZERO, Pos2::new(20., 20.));
+        assert!(selection_matches(node, enclosing, false));
+        assert!(!selection_matches(node, partial, false));
+    }
+
+    #[test]
+    fn right_to_left_crossing_selection_accepts_intersection() {
+        let node = Rect::from_min_max(Pos2::new(10., 10.), Pos2::new(30., 30.));
+        let partial = Rect::from_min_max(Pos2::ZERO, Pos2::new(20., 20.));
+        let separate = Rect::from_min_max(Pos2::new(40., 40.), Pos2::new(50., 50.));
+        assert!(selection_matches(node, partial, true));
+        assert!(!selection_matches(node, separate, true));
+    }
 }

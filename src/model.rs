@@ -223,6 +223,47 @@ impl Default for Circuit {
 }
 
 impl Circuit {
+    pub fn alu_example() -> Result<Self, String> {
+        let mut circuit = Self::default();
+        let a = circuit.add(GateKind::Constant, Pos2::new(60., 120.));
+        let b = circuit.add(GateKind::Constant, Pos2::new(60., 300.));
+        let op = circuit.add(GateKind::Input, Pos2::new(60., 470.));
+        let and_gate = circuit.add(GateKind::And, Pos2::new(330., 150.));
+        let xor_gate = circuit.add(GateKind::Xor, Pos2::new(330., 330.));
+        let mux = circuit.add(GateKind::Mux2, Pos2::new(560., 240.));
+        let result = circuit.add(GateKind::Output, Pos2::new(780., 240.));
+
+        for (id, label, width, source) in [
+            (a, "A", 4, Some("0xA")),
+            (b, "B", 4, Some("0x6")),
+            (op, "OP", 1, None),
+            (and_gate, "A AND B", 4, None),
+            (xor_gate, "A XOR B", 4, None),
+            (mux, "ALU 选择", 4, None),
+            (result, "RESULT", 4, None),
+        ] {
+            let node = circuit.nodes.iter_mut().find(|node| node.id == id).unwrap();
+            node.label = label.into();
+            node.width = width;
+            node.state_bus = LogicBus::new(width as usize, Logic4::Zero);
+            if let Some(source) = source {
+                node.source_text = source.into();
+            }
+        }
+
+        circuit.connect(a, and_gate, 0)?;
+        circuit.connect(b, and_gate, 1)?;
+        circuit.connect(a, xor_gate, 0)?;
+        circuit.connect(b, xor_gate, 1)?;
+        circuit.connect(and_gate, mux, 0)?;
+        circuit.connect(xor_gate, mux, 1)?;
+        circuit.connect(op, mux, 2)?;
+        circuit.connect(mux, result, 0)?;
+        circuit.allocate()?;
+        circuit.evaluate();
+        Ok(circuit)
+    }
+
     pub fn add(&mut self, kind: GateKind, pos: Pos2) -> NodeId {
         let id = self.next_id;
         self.next_id += 1;
@@ -621,6 +662,32 @@ impl Circuit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alu_example_selects_four_bit_and_or_xor_result() {
+        let mut circuit = Circuit::alu_example().unwrap();
+        let result = circuit
+            .nodes
+            .iter()
+            .find(|node| node.label == "RESULT")
+            .unwrap()
+            .id;
+        assert_eq!(
+            circuit.evaluate_buses().unwrap()[&result].display_value(),
+            "0x2"
+        );
+        circuit
+            .nodes
+            .iter_mut()
+            .find(|node| node.label == "OP")
+            .unwrap()
+            .value = true;
+        circuit.evaluate();
+        assert_eq!(
+            circuit.evaluate_buses().unwrap()[&result].display_value(),
+            "0xC"
+        );
+    }
 
     #[test]
     fn and_gate_propagates_to_output() {
