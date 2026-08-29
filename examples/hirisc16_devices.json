@@ -1,0 +1,27 @@
+{
+  "format": "hifpga-device-bus",
+  "version": 1,
+  "devices": [
+    {
+      "id": "gpio0",
+      "name": "GPIO/LED",
+      "base": 224,
+      "model": {
+        "type": "gpio",
+        "width": 8,
+        "value": 0,
+        "direction": 0
+      }
+    },
+    {
+      "id": "display0",
+      "name": "字符显示器",
+      "base": 240,
+      "model": {
+        "type": "text_display",
+        "columns": 16,
+        "cells": [32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32]
+      }
+    }
+  ]
+}
