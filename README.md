@@ -6,6 +6,23 @@ HiFPGA 是用 Rust 编写的软件 FPGA / 数字系统可视化模拟仿真平�
 
 应用顶部的“关于”页面会显示软件版本、构建模式、当前能力和支持的互操作格式。显示版本直接取自 `Cargo.toml`，与发布标签保持一致。
 
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/alu-editor.png" alt="电路编辑器与实时波形" />
+      <br />
+      <sub>4 位 ALU 样例、动态 LUT 槽位分配与实时波形监视器</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/hirisc16-debugger.png" alt="HiRISC-16 汇编与 CPU 调试器" />
+      <br />
+      <sub>HiRISC-16 汇编清单、单步调试与 MMIO 外设（GPIO / 字符显示）</sub>
+    </td>
+  </tr>
+</table>
+
 ## 运行
 
 ```bash
